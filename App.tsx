@@ -1,4 +1,3 @@
-
 import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import { RefreshCw, Grid, Zap, Target } from 'lucide-react';
 import { Point, Spin, BallType } from './types';
@@ -11,7 +10,7 @@ const App: React.FC = () => {
   const [dragging, setDragging] = useState<BallType | 'SPIN' | 'TABLE' | null>(null);
   const [activeBallMode, setActiveBallMode] = useState<BallType | null>(null);
   const [targetPocket, setTargetPocket] = useState<Point | null>(null);
-  const [powerLevel, setPowerLevel] = useState<number>(70); // Quy mô 0-100
+  const [powerLevel, setPowerLevel] = useState<number>(70); // 0-100
   const [gridOpacity, setGridOpacity] = useState<number>(0.08);
 
   const SVG_WIDTH = 800;
@@ -22,31 +21,61 @@ const App: React.FC = () => {
   const pockets: Point[] = useMemo(() => [
     { x: TABLE_PADDING, y: TABLE_PADDING },
     { x: SVG_WIDTH - TABLE_PADDING, y: TABLE_PADDING },
-    { x: TABLE_PADDING, y: SVG_HEIGHT / 2 },
-    { x: SVG_WIDTH - TABLE_PADDING, y: SVG_HEIGHT / 2 },
+    // Middle pockets: Shifted outwards by 0.5 * POCKET_RADIUS so 3/4 of the hole is in the rail
+    { x: TABLE_PADDING - POCKET_RADIUS * 0.5, y: SVG_HEIGHT / 2 },
+    { x: SVG_WIDTH - TABLE_PADDING + POCKET_RADIUS * 0.5, y: SVG_HEIGHT / 2 },
     { x: TABLE_PADDING, y: SVG_HEIGHT - TABLE_PADDING },
     { x: SVG_WIDTH - TABLE_PADDING, y: SVG_HEIGHT - TABLE_PADDING },
   ], []);
 
-  // Tính toán vị trí các nút Diamond trên thành băng
+  /**
+   * Calculates the target entry point.
+   * For corner pockets, mouth of the pocket (80% radius).
+   * For middle pockets, shifted to the cushion edge (0.5 radius from the new offset center).
+   */
+  const getPocketEntryPoint = useCallback((pocket: Point) => {
+    const isMiddle = Math.abs(pocket.y - SVG_HEIGHT / 2) < 10;
+    const centerX = SVG_WIDTH / 2;
+    const centerY = SVG_HEIGHT / 2;
+    
+    if (isMiddle) {
+        // Since pocket center is at TABLE_PADDING +/- 0.5*R, 
+        // shifting it 0.5*R towards the center puts the entry point exactly at the rail edge
+        const dx = centerX - pocket.x;
+        const dist = Math.abs(dx);
+        const shift = POCKET_RADIUS * 0.5;
+        return {
+            x: pocket.x + (dx / dist) * shift,
+            y: pocket.y
+        };
+    }
+
+    // Corner pockets logic
+    const dx = centerX - pocket.x;
+    const dy = centerY - pocket.y;
+    const dist = Math.sqrt(dx * dx + dy * dy);
+    const shift = POCKET_RADIUS * 0.8;
+    return {
+        x: pocket.x + (dx / dist) * shift,
+        y: pocket.y + (dy / dist) * shift
+    };
+  }, [SVG_WIDTH, SVG_HEIGHT]);
+
   const diamonds = useMemo(() => {
     const list: Point[] = [];
     const railOffset = TABLE_PADDING / 2;
 
-    // Băng ngang (trên và dưới) - 3 nút giữa các lỗ
     for (let i = 1; i <= 3; i++) {
       const x = TABLE_PADDING + (PLAY_AREA_WIDTH / 4) * i;
-      list.push({ x, y: railOffset }); // Băng trên
-      list.push({ x, y: SVG_HEIGHT - railOffset }); // Băng dưới
+      list.push({ x, y: railOffset });
+      list.push({ x, y: SVG_HEIGHT - railOffset });
     }
 
-    // Băng dọc (trái và phải) - 7 nút giữa các lỗ
     for (let i = 1; i <= 7; i++) {
       const y = TABLE_PADDING + (PLAY_AREA_HEIGHT / 8) * i;
-      // Bỏ qua vị trí nút trùng với lỗ giữa
       if (Math.abs(y - SVG_HEIGHT / 2) < 5) continue;
-      list.push({ x: railOffset, y }); // Băng trái
-      list.push({ x: SVG_WIDTH - railOffset, y }); // Băng phải
+      list.push({ x: railOffset, y });
+      list.push({ x: SVG_WIDTH - railOffset, y });
     }
     return list;
   }, [PLAY_AREA_WIDTH, PLAY_AREA_HEIGHT, SVG_HEIGHT, SVG_WIDTH]);
@@ -68,6 +97,9 @@ const App: React.FC = () => {
   const cuePathLength = useMemo(() => (powerLevel / 10) * 150, [powerLevel]);
 
   const handleMouseDown = (type: BallType | 'SPIN' | 'TABLE') => (e: React.MouseEvent | React.TouchEvent) => {
+    if (type === BallType.CUE || type === BallType.OBJECT) {
+        setActiveBallMode(type);
+    }
     setDragging(type);
   };
 
@@ -126,8 +158,10 @@ const App: React.FC = () => {
   }, [handleMouseMove, handleMouseUp]);
 
   const physics = useMemo(() => {
-    const dxP = (targetPocket?.x || objPos.x + (objPos.x - cuePos.x)) - objPos.x;
-    const dyP = (targetPocket?.y || objPos.y + (objPos.y - cuePos.y)) - objPos.y;
+    const currentTargetPoint = targetPocket ? getPocketEntryPoint(targetPocket) : { x: objPos.x + (objPos.x - cuePos.x), y: objPos.y + (objPos.y - cuePos.y) };
+    
+    const dxP = currentTargetPoint.x - objPos.x;
+    const dyP = currentTargetPoint.y - objPos.y;
     const objPathAngle = Math.atan2(dyP, dxP);
     
     const gX = objPos.x - Math.cos(objPathAngle) * (BALL_RADIUS * 2);
@@ -167,15 +201,12 @@ const App: React.FC = () => {
 
     if (totalMag > 0.001) {
       actualFinalAngle = Math.atan2(finalVY, finalVX);
-      
       let angleDiff = actualFinalAngle - incomingAngle;
       while (angleDiff > Math.PI) angleDiff -= 2 * Math.PI;
       while (angleDiff < -Math.PI) angleDiff += 2 * Math.PI;
-      
       if (Math.abs(angleDiff) > Math.PI * 0.98) {
         actualFinalAngle = incomingAngle + (Math.PI * 0.98 * (angleDiff > 0 ? 1 : -1));
       }
-      
       finalPathLength = cuePathLength * Math.min(1.5, totalMag + 0.2);
     } else {
       actualFinalAngle = tangentAngle;
@@ -245,8 +276,8 @@ const App: React.FC = () => {
     }
     const visualOffset = offset * side;
 
-    return { ghostPos: { x: gX, y: gY }, cutAngleDeg: cutAngleDeg.toFixed(1), cutAngleRaw, isImpossible, objPathAngle, cueSegments, visualOffset };
-  }, [cuePos, objPos, targetPocket, spin, cuePathLength, pockets, SVG_HEIGHT, SVG_WIDTH, PLAY_AREA_WIDTH, PLAY_AREA_HEIGHT]);
+    return { ghostPos: { x: gX, y: gY }, cutAngleDeg: cutAngleDeg.toFixed(1), cutAngleRaw, isImpossible, objPathAngle, cueSegments, visualOffset, entryPoint: currentTargetPoint };
+  }, [cuePos, objPos, targetPocket, spin, cuePathLength, pockets, SVG_HEIGHT, SVG_WIDTH, PLAY_AREA_WIDTH, PLAY_AREA_HEIGHT, getPocketEntryPoint]);
 
   return (
     <div className="flex h-screen w-screen bg-[#050505] text-white font-sans overflow-hidden select-none">
@@ -254,45 +285,30 @@ const App: React.FC = () => {
       {/* LEFT COLUMN */}
       <div className="w-16 md:w-28 h-full bg-black border-r border-neutral-900 flex flex-col items-center py-4 md:py-6 gap-4 md:gap-6 z-50 shrink-0 shadow-2xl">
         
-        {/* THANH TRƯỢT LỰC ĐÁNH (POWER SLIDER) */}
-        <div className="flex flex-col items-center gap-2 md:gap-3 h-[40%] md:h-[45%] w-full">
+        {/* 10-SEGMENT POWER SELECTOR */}
+        <div className="flex flex-col items-center gap-1.5 md:gap-2 h-[45%] w-full px-2">
            <Zap size={14} className={powerLevel > 85 ? 'text-yellow-400 animate-pulse' : 'text-neutral-500'} />
-           <div className="relative h-full flex items-center justify-center w-full px-1 md:px-2 group">
-              <div className="absolute w-1.5 md:w-2 h-full bg-neutral-900 rounded-full overflow-hidden border border-neutral-800 pointer-events-none">
-                <div 
-                  className="absolute bottom-0 w-full transition-all duration-150" 
-                  style={{ 
-                    height: `${powerLevel}%`, 
-                    background: powerLevel > 85 ? 'linear-gradient(to top, #d97706, #fbbf24)' : 'linear-gradient(to top, #1e40af, #3b82f6)',
-                    boxShadow: `0 0 15px ${powerLevel > 85 ? '#fbbf2488' : '#3b82f688'}`
-                  }} 
-                />
-              </div>
-
-              <input 
-                type="range" 
-                min="5" 
-                max="100" 
-                step="1"
-                value={powerLevel} 
-                onChange={(e) => setPowerLevel(parseInt(e.target.value))}
-                className="absolute h-full w-full bg-transparent appearance-none cursor-pointer z-10 opacity-0"
-                style={{ 
-                  writingMode: 'bt-lr',
-                  WebkitAppearance: 'slider-vertical',
-                  width: '30px'
-                } as any}
-              />
-
-              <div 
-                className="absolute w-4 h-4 md:w-6 md:h-6 bg-white rounded-full border-2 md:border-4 border-neutral-900 shadow-xl pointer-events-none transition-all duration-150 z-20"
-                style={{ bottom: `calc(${powerLevel}% - 8px)` }}
-              />
+           <div className="flex flex-col-reverse justify-between h-full w-full py-1">
+              {[1,2,3,4,5,6,7,8,9,10].map((step) => {
+                const val = step * 10;
+                const isActive = powerLevel >= val;
+                return (
+                  <button 
+                    key={step}
+                    onClick={() => setPowerLevel(val)}
+                    className={`flex-1 w-full border border-black/50 transition-all rounded-sm ${
+                      isActive 
+                        ? (val > 80 ? 'bg-amber-500' : 'bg-blue-500') 
+                        : 'bg-neutral-900'
+                    }`}
+                  />
+                );
+              })}
            </div>
            <span className="text-[9px] md:text-[10px] font-black text-neutral-400 tabular-nums">{powerLevel}%</span>
         </div>
 
-        {/* XOÁY BI */}
+        {/* SPIN SELECTOR */}
         <div className="flex flex-col items-center gap-1">
             <div className="relative w-12 h-12 md:w-16 md:h-16 bg-white rounded-full flex items-center justify-center border-2 md:border-4 border-neutral-800 shadow-[inset_0_2px_10px_rgba(0,0,0,0.5)] cursor-crosshair overflow-hidden group">
               <div id="spin-pad-ui" onMouseDown={handleMouseDown('SPIN')} onTouchStart={handleMouseDown('SPIN')} className="absolute inset-0 z-10" />
@@ -303,7 +319,7 @@ const App: React.FC = () => {
             <span className="text-[8px] md:text-[10px] font-bold text-neutral-500 uppercase tracking-tighter">Cule/Trô</span>
         </div>
 
-        {/* ĐIỀU CHỈNH BI */}
+        {/* BALL SELECTION BUTTONS */}
         <div className="flex flex-col gap-3 md:gap-4">
           <button 
             onClick={() => setActiveBallMode(activeBallMode === BallType.OBJECT ? null : BallType.OBJECT)} 
@@ -324,7 +340,7 @@ const App: React.FC = () => {
           </button>
         </div>
 
-        {/* LƯỚI & RESET */}
+        {/* UTILITIES */}
         <div className="mt-auto flex flex-col gap-2 md:gap-3 pb-4">
             <button onClick={() => setGridOpacity(prev => prev === 0 ? 0.08 : 0)} className={`w-10 h-10 md:w-12 md:h-12 rounded-lg md:rounded-xl flex items-center justify-center transition-all ${gridOpacity > 0 ? 'text-blue-400 bg-neutral-900 border-blue-900/50 border' : 'text-neutral-600 bg-neutral-900 border-transparent border'}`}>
                 <Grid size={18} />
@@ -337,7 +353,7 @@ const App: React.FC = () => {
 
       <div className="flex-1 flex flex-col h-full bg-[#080808]">
         
-        {/* TOP SECTION */}
+        {/* CUT ANGLE INFO */}
         <div className="h-[10%] md:h-[15%] w-full flex flex-col items-center justify-center border-b border-neutral-900 bg-gradient-to-b from-black to-transparent px-4 pt-1">
             <div className="flex items-center gap-1.5 md:gap-2 mb-0 md:mb-1">
                 <Target size={12} className="text-blue-500" />
@@ -351,7 +367,7 @@ const App: React.FC = () => {
             </div>
         </div>
 
-        {/* MIDDLE SECTION */}
+        {/* VISUAL AIMING AID */}
         <div className="h-[20%] md:h-[15%] w-full flex items-center justify-center border-b border-neutral-900 bg-black/40 overflow-hidden relative">
             <div className="absolute top-1 md:top-2 left-4 text-[9px] md:text-[10px] font-bold text-neutral-600 uppercase tracking-[0.2em]">Contact Visual / Điểm Ngắm</div>
             <div className="relative w-full max-w-sm h-full flex items-center justify-center px-4">
@@ -378,7 +394,7 @@ const App: React.FC = () => {
             </div>
         </div>
 
-        {/* BOTTOM SECTION */}
+        {/* TABLE SECTION */}
         <div className="h-[70%] w-full relative flex items-center justify-center p-2 md:p-4 bg-neutral-950/50 overflow-hidden">
           <svg 
             id="billiards-svg" 
@@ -419,7 +435,7 @@ const App: React.FC = () => {
               <rect x={SVG_WIDTH - TABLE_PADDING} y="0" width={TABLE_PADDING} height={SVG_HEIGHT} />
             </g>
 
-            {/* Diamonds (Nút điểm ngắm) */}
+            {/* Diamonds */}
             <g>
               {diamonds.map((d, i) => (
                 <circle 
@@ -434,8 +450,16 @@ const App: React.FC = () => {
               ))}
             </g>
 
+            {/* Trajectories */}
             {!physics.isImpossible && (
               <>
+                <line 
+                    x1={objPos.x} y1={objPos.y} 
+                    x2={physics.entryPoint.x} 
+                    y2={physics.entryPoint.y} 
+                    stroke="rgba(255,255,255,0.4)" strokeWidth="2.5" strokeDasharray="10 5" 
+                />
+
                 {physics.cueSegments.map((seg, i) => (
                   <line 
                     key={i} 
@@ -448,13 +472,6 @@ const App: React.FC = () => {
                     className={i === 0 ? "animate-[pulse_1.5s_infinite]" : ""}
                   />
                 ))}
-                
-                <line 
-                    x1={objPos.x} y1={objPos.y} 
-                    x2={objPos.x + Math.cos(physics.objPathAngle) * 2000} 
-                    y2={objPos.y + Math.sin(physics.objPathAngle) * 2000} 
-                    stroke="rgba(255,255,255,0.4)" strokeWidth="2" strokeDasharray="8 4" 
-                />
                 
                 <circle cx={physics.ghostPos.x} cy={physics.ghostPos.y} r={BALL_RADIUS} fill="none" stroke="rgba(255,255,255,0.4)" strokeWidth="1" strokeDasharray="4 2" opacity="0.6" />
                 <line x1={cuePos.x} y1={cuePos.y} x2={physics.ghostPos.x} y2={physics.ghostPos.y} stroke="white" strokeWidth="1.5" strokeDasharray="6 3" opacity="0.5" />
@@ -471,15 +488,23 @@ const App: React.FC = () => {
               </g>
             ))}
 
-            {/* Object Ball */}
-            <g onMouseDown={handleMouseDown(BallType.OBJECT)} onTouchStart={handleMouseDown(BallType.OBJECT)} className="cursor-grab active:cursor-grabbing">
+            {/* Object Ball - Clickable to move */}
+            <g 
+                onMouseDown={handleMouseDown(BallType.OBJECT)} 
+                onTouchStart={handleMouseDown(BallType.OBJECT)} 
+                className="cursor-grab active:cursor-grabbing"
+            >
               <circle cx={objPos.x} cy={objPos.y} r={BALL_RADIUS} fill="#fff" stroke={activeBallMode === BallType.OBJECT ? "#eab308" : "#000"} strokeWidth={activeBallMode === BallType.OBJECT ? "3" : "1"} />
               <rect x={objPos.x - BALL_RADIUS} y={objPos.y - BALL_RADIUS * 0.5} width={BALL_RADIUS * 2} height={BALL_RADIUS} fill="#eab308" clipPath="url(#ball-9-clip)" />
               <text x={objPos.x} y={objPos.y + 4} fontSize="11" fill="#000" textAnchor="middle" fontWeight="900">9</text>
             </g>
 
-            {/* Cue Ball */}
-            <g onMouseDown={handleMouseDown(BallType.CUE)} onTouchStart={handleMouseDown(BallType.CUE)} className="cursor-grab active:cursor-grabbing">
+            {/* Cue Ball - Clickable to move */}
+            <g 
+                onMouseDown={handleMouseDown(BallType.CUE)} 
+                onTouchStart={handleMouseDown(BallType.CUE)} 
+                className="cursor-grab active:cursor-grabbing"
+            >
               <circle cx={cuePos.x} cy={cuePos.y} r={BALL_RADIUS} fill="#fff" stroke={activeBallMode === BallType.CUE ? "#2563eb" : "#000"} strokeWidth={activeBallMode === BallType.CUE ? "3" : "1"} />
               <circle cx={cuePos.x} cy={cuePos.y - spin.vertical * 8} r="3" fill="#dc2626" />
             </g>
@@ -487,10 +512,10 @@ const App: React.FC = () => {
 
           {/* SIGNATURE */}
           <div 
-            className="absolute bottom-4 left-1.5 md:bottom-6 md:left-2 flex flex-col items-center select-none pointer-events-none opacity-30 md:opacity-40 border border-neutral-700/50 px-0.5 py-3 md:px-1 md:py-4 rounded-sm" 
+            className="absolute bottom-4 left-1.5 md:bottom-6 md:left-2 flex flex-col items-center select-none pointer-events-none border border-neutral-700/80 px-0.5 py-3 md:px-1 md:py-4 rounded-sm bg-black/40 backdrop-blur-sm" 
             style={{ writingMode: 'vertical-rl', transform: 'rotate(180deg)' }}
           >
-            <span className="text-[8px] md:text-[10px] font-medium tracking-[0.4em] uppercase text-neutral-500 whitespace-nowrap">
+            <span className="text-[9px] md:text-[11px] font-bold tracking-[0.4em] uppercase text-neutral-200 whitespace-nowrap drop-shadow-md">
               Designer by Mạnh Linh
             </span>
           </div>
